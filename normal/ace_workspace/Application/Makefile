@@ -103,7 +103,7 @@ help:
 # erase:
 # 	Jlink.exe -if swd -device nRF52840_xxAA -speed 4000 -CommanderScript CommanderScript/erase_windows.jlink
 flash: default
-	STM32_Programmer_CLI.exe -c port=SWD -w $(BUILD_DIR)/$(TARGET_NAME).bin 0x08000000 -v -rst
+	STM32_Programmer_CLI.exe -c port=SWD -w $(BUILD_DIR)/$(TARGET_NAME).bin 0x08040000 -v -rst
 
 erase: default
 	STM32_Programmer_CLI.exe -c port=SWD -e all

@@ -62,6 +62,9 @@ extern "C"
 
 
 /* LCD */
+#define LCD_LED_PIN                 MCU_GPIO_PIN_5
+#define LCD_LED_PORT                GPIOC
+
 #if (METHOD == 1)
 #define SPI						SPI2
 #define LCD_SCL_PIN				MCU_GPIO_PIN_13

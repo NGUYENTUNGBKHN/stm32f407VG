@@ -14,8 +14,6 @@
 /*******************************************************************************
 **                       INTERNAL MACRO DEFINITIONS
 *******************************************************************************/
-#define BARE_METAL
-
 #define LCD_RESX_LOW()				    REG_CLR_BIT(LCD_RESX_PORT->ODR, LCD_RESX_PIN)
 #define LCD_RESX_HIGH()				    REG_SET_BIT(LCD_RESX_PORT->ODR, LCD_RESX_PIN)
 
@@ -69,10 +67,18 @@ uint32_t Spi2Timeout = 0x1000;    /*<! Value of Timeout when SPI communication f
 **                      INTERNAL FUNCTION PROTOTYPES
 *******************************************************************************/
 static void lcd_gpio_init();
-static void lcd_spi_init();
+static HAL_StatusTypeDef lcd_spi_init();
 static void lcd_reset();
 static void lcd_config();
 static void lcd_spi_enable();
+#if !defined(BARE_METAL)
+static void lcd_cs_low();
+static void lcd_cs_high();
+static void lcd_reset_low();
+static void lcd_reset_high();
+static void lcd_dcx_low();
+static void lcd_dcx_high();
+#endif
 
 void lcd_write_cmd(uint8_t cmd);
 void lcd_write_data(uint8_t *buffer,uint32_t len);
@@ -99,6 +105,7 @@ uint8_t bsp_wb[DB_SIZE];
 
 void bsp_lcd_write(uint8_t *buffer, uint32_t nbytes)
 {
+#if defined(BARE_METAL)
 	uint16_t *buff_ptr;
 
 	__disable_spi();
@@ -119,7 +126,38 @@ void bsp_lcd_write(uint8_t *buffer, uint32_t nbytes)
 	LCD_CSX_HIGH();
 	__spi_set_dff_8bit();
 	__enable_spi();
+#else
+	uint8_t tx_buffer[256];
+	uint32_t chunk_size;
 
+	if ((buffer == NULL) || ((nbytes & 1U) != 0U))
+	{
+		ERROR("Invalid LCD pixel buffer.\n");
+		return;
+	}
+
+	lcd_cs_low();
+	while (nbytes > 0U)
+	{
+		chunk_size = (nbytes > sizeof(tx_buffer)) ? sizeof(tx_buffer) : nbytes;
+		for (uint32_t i = 0U; i < chunk_size; i += 2U)
+		{
+			tx_buffer[i] = buffer[i + 1U];
+			tx_buffer[i + 1U] = buffer[i];
+		}
+
+		if (HAL_SPI_Transmit(&m_spi, tx_buffer, (uint16_t)chunk_size,
+		                     Spi2Timeout) != HAL_OK)
+		{
+			ERROR("SPI pixel transfer failed.\n");
+			break;
+		}
+
+		buffer += chunk_size;
+		nbytes -= chunk_size;
+	}
+	lcd_cs_high();
+#endif
 }
 
 void bsp_lcd_send_cmd_mem_write(void)
@@ -136,10 +174,12 @@ void write_frame(uint8_t *fb_addr, uint32_t nbytes)
 
 void lcd_init()
 {
-#if defined(BARE_METAL)
     lcd_gpio_init();
-#endif 
-    lcd_spi_init();
+    if (lcd_spi_init() != HAL_OK)
+    {
+        ERROR("LCD SPI initialization failed.\n");
+        return;
+    }
     lcd_spi_enable();
     lcd_handle.orientation = LCD_ORIENTATION;
 	lcd_handle.pixel_format = LCD_PIXEL_FMT;
@@ -154,44 +194,36 @@ void lcd_init()
 	lcd_buffer_init(hlcd);
     HAL_Delay(10);
     lcd_set_background_color(YELLOW);
-    while (1)
-    {
-        /* code */
-        // write_frame((uint8_t*)t1_320x240_map, (320 * 240 * 2));
-        // HAL_Delay(100);
-
-    }
-    
 }
 #if !defined(BARE_METAL)
 static void lcd_cs_low()
 {
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(LCD_CSX_PORT, (uint16_t)(1U << LCD_CSX_PIN), GPIO_PIN_RESET);
 }
 
 static void lcd_cs_high()
 {
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_CSX_PORT, (uint16_t)(1U << LCD_CSX_PIN), GPIO_PIN_SET);
 }
 
 static void lcd_reset_low()
 {
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_1, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(LCD_RESX_PORT, (uint16_t)(1U << LCD_RESX_PIN), GPIO_PIN_RESET);
 }
 
 static void lcd_reset_high()
 {
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_1, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_RESX_PORT, (uint16_t)(1U << LCD_RESX_PIN), GPIO_PIN_SET);
 }
 
 static void lcd_dcx_low()
 {
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(LCD_DCX_PORT, (uint16_t)(1U << LCD_DCX_PIN), GPIO_PIN_RESET);
 }
 
 static void lcd_dcx_high()
 {
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_DCX_PORT, (uint16_t)(1U << LCD_DCX_PIN), GPIO_PIN_SET);
 }
 #endif 
 static void lcd_gpio_init()
@@ -236,8 +268,12 @@ static void lcd_gpio_init()
 	REG_SET_VAL(LCD_CSX_PORT->MODER, 0x1U, 0x3, (LCD_CSX_PIN * 2U)); 		/*mode*/
 	REG_CLR_BIT(LCD_CSX_PORT->OTYPER, LCD_CSX_PIN); 						/*Output type*/
 	REG_SET_VAL(LCD_CSX_PORT->OSPEEDR, 2U, 0x3U, (LCD_CSX_PIN * 2U)); 		/*speed*/
+	REG_SET_VAL(LCD_LED_PORT->MODER, 0x1U, 0x3U, (LCD_LED_PIN * 2U));
+	REG_CLR_BIT(LCD_LED_PORT->OTYPER, LCD_LED_PIN);
+	REG_SET_VAL(LCD_LED_PORT->OSPEEDR, 2U, 0x3U, (LCD_LED_PIN * 2U));
 	//CSX = HIGH
 	REG_SET_BIT(LCD_CSX_PORT->ODR,LCD_CSX_PIN);
+	LCD_LED_HIGH();
 
 
 	//RESX = HIGH
@@ -248,44 +284,45 @@ static void lcd_gpio_init()
 #else
     GPIO_InitTypeDef GPIO_InitStructure;
 
-    /* Enable the SPI peripheral */
+    /* Enable GPIO clocks used by the board pin mapping. */
     __HAL_RCC_GPIOC_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOD_CLK_ENABLE();
 
-    /* SPI MOSI, MISO pin configuration */
-    GPIO_InitStructure.Pin = GPIO_PIN_2;
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_SDO_PIN);
     GPIO_InitStructure.Mode = GPIO_MODE_AF_PP;
     GPIO_InitStructure.Pull = GPIO_NOPULL;
     GPIO_InitStructure.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
     GPIO_InitStructure.Alternate = GPIO_AF5_SPI2;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStructure);
-    /* SPI SCK */
-    GPIO_InitStructure.Pin = GPIO_PIN_10;
-    GPIO_InitStructure.Mode = GPIO_MODE_AF_PP;
-    GPIO_InitStructure.Pull = GPIO_NOPULL;
-    GPIO_InitStructure.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-    GPIO_InitStructure.Alternate = GPIO_AF5_SPI2;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStructure);
-    /* SPI MOSI */
-    GPIO_InitStructure.Pin = GPIO_PIN_15;
-    GPIO_InitStructure.Mode = GPIO_MODE_AF_PP;
-    GPIO_InitStructure.Pull = GPIO_NOPULL;
-    GPIO_InitStructure.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-    GPIO_InitStructure.Alternate = GPIO_AF5_SPI2;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStructure);
+    HAL_GPIO_Init(LCD_SDO_PORT, &GPIO_InitStructure);
 
-    /* RESET and DC and LED */
-    GPIO_InitStructure.Pin = (GPIO_PIN_1 | GPIO_PIN_4 | GPIO_PIN_5);
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_SCL_PIN);
+    HAL_GPIO_Init(LCD_SCL_PORT, &GPIO_InitStructure);
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_SDI_PIN);
+    HAL_GPIO_Init(LCD_SDI_PORT, &GPIO_InitStructure);
+
     GPIO_InitStructure.Mode = GPIO_MODE_OUTPUT_PP;
     GPIO_InitStructure.Pull = GPIO_NOPULL;
     GPIO_InitStructure.Speed = GPIO_SPEED_MEDIUM;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStructure);
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_RESX_PIN);
+    HAL_GPIO_Init(LCD_RESX_PORT, &GPIO_InitStructure);
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_DCX_PIN);
+    HAL_GPIO_Init(LCD_DCX_PORT, &GPIO_InitStructure);
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_CSX_PIN);
+    HAL_GPIO_Init(LCD_CSX_PORT, &GPIO_InitStructure);
+    GPIO_InitStructure.Pin = (uint16_t)(1U << LCD_LED_PIN);
+    HAL_GPIO_Init(LCD_LED_PORT, &GPIO_InitStructure);
+
+    HAL_GPIO_WritePin(LCD_CSX_PORT, (uint16_t)(1U << LCD_CSX_PIN), GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_DCX_PORT, (uint16_t)(1U << LCD_DCX_PIN), GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_RESX_PORT, (uint16_t)(1U << LCD_RESX_PIN), GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_LED_PORT, (uint16_t)(1U << LCD_LED_PIN), GPIO_PIN_SET);
 
 #endif 
 
 }
 
-static void lcd_spi_init()
+static HAL_StatusTypeDef lcd_spi_init()
 {
 #if defined(BARE_METAL)
     SPI_TypeDef *pSPI = SPI;
@@ -323,28 +360,12 @@ static void lcd_spi_init()
 
 	/* 9. FRF: Frame format set SPI Motorola mode */
 	REG_CLR_BIT(pSPI->CR1, SPI_CR2_FRF_Pos);
+	return HAL_OK;
 #else
-    GPIO_InitTypeDef GPIO_InitStructure;
-    
-
-    /* Configure the Accelerometer Control pins --------------------------------*/
-    /* Enable CS GPIO clock and configure GPIO pin for Accelerometer Chip select */
-    __HAL_RCC_GPIOC_CLK_ENABLE();
     __HAL_RCC_SPI2_CLK_ENABLE();
-
-    /* Configure GPIO PIN for LIS Chip select */
-    GPIO_InitStructure.Pin = GPIO_PIN_0;
-    GPIO_InitStructure.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStructure.Pull = GPIO_NOPULL;
-    GPIO_InitStructure.Speed = GPIO_SPEED_MEDIUM;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStructure);
-
-    lcd_cs_high();
-    lcd_dcx_high();
 
     if(HAL_SPI_GetState(&m_spi) == HAL_SPI_STATE_RESET)
     {
-        /* SPI configuration -----------------------------------------------------*/
         m_spi.Instance = SPI2;
         m_spi.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
         m_spi.Init.Direction = SPI_DIRECTION_2LINES;
@@ -358,19 +379,18 @@ static void lcd_spi_init()
         m_spi.Init.TIMode = SPI_TIMODE_DISABLED;
         m_spi.Init.Mode = SPI_MODE_MASTER;
 
-        lcd_gpio_init();
-        HAL_SPI_Init(&m_spi);
-        
+        return HAL_SPI_Init(&m_spi);
     }
+    return HAL_OK;
 #endif 
 }
 
 static void lcd_config()
 {
-#if defined(BARE_METAL)
     uint8_t params[15];
 	/* 1. Reset software command */
 	lcd_write_cmd(ILI9341_SWRESET);
+    HAL_Delay(5);
 
 	lcd_write_cmd(ILI9341_POWERB);
 	params[0] = 0x00;
@@ -485,11 +505,8 @@ static void lcd_config()
 	lcd_write_data(params, 15);
 
 	lcd_write_cmd(ILI9341_SLEEP_OUT); //Exit Sleep
-	HAL_Delay(100);
+	HAL_Delay(120);
 	lcd_write_cmd(ILI9341_DISPLAY_ON); //display on
-#else
-    lcd_write_cmd(ILI9341_SWRESET);
-#endif 
 }
 
 void lcd_write_cmd(uint8_t cmd)
@@ -507,7 +524,7 @@ void lcd_write_cmd(uint8_t cmd)
 #else
     lcd_cs_low();
     lcd_dcx_low();
-    if(HAL_SPI_Transmit(&m_spi, &cmd, 1, Spi2Timeout) != HAL_OK)
+    if (HAL_SPI_Transmit(&m_spi, &cmd, 1U, Spi2Timeout) != HAL_OK)
     {
         ERROR("SPI send fail.\n");
     }
@@ -605,30 +622,29 @@ uint32_t pixels_to_bytes(uint32_t pixels, uint8_t pixel_format)
 
 uint8_t *get_buff(lcd_t *hlcd)
 {
-	uint32_t buf1 = (uint32_t)hlcd->draw_buffer1;
-	uint32_t buf2 = (uint32_t)hlcd->draw_buffer2;
-
-	__disable_irq();
-	if(hlcd->buff_to_draw == NULL && hlcd->buff_to_flush == NULL){
-		return  hlcd->draw_buffer1;
-	}else if((uint32_t)hlcd->buff_to_flush == buf1 && hlcd->buff_to_draw == NULL ){
-		return  hlcd->draw_buffer2;
-	}else if ((uint32_t)hlcd->buff_to_flush == buf2 && hlcd->buff_to_draw == NULL){
-		return  hlcd->draw_buffer1;
+	if (hlcd->buff_to_draw != NULL)
+	{
+		return NULL;
 	}
-	__enable_irq();
 
+	if (hlcd->buff_to_flush == NULL)
+	{
+		return hlcd->draw_buffer1;
+	}
+	if (hlcd->buff_to_flush == hlcd->draw_buffer1)
+	{
+		return hlcd->draw_buffer2;
+	}
+	if (hlcd->buff_to_flush == hlcd->draw_buffer2)
+	{
+		return hlcd->draw_buffer1;
+	}
 	return NULL;
 }
 
 static uint8_t is_lcd_write_allowed(lcd_t *hlcd)
 {
-	__disable_irq();
-	if(!hlcd->buff_to_flush)
-		return 1;
-	__enable_irq();
-
-	return 0;
+	return (hlcd->buff_to_flush == NULL);
 }
 
 uint32_t copy_to_draw_buffer( lcd_t *hlcd,uint32_t nbytes,uint32_t rgb888)
@@ -685,43 +701,32 @@ uint32_t get_total_bytes(lcd_t *hlcd, uint32_t w , uint32_t h)
 
 void lcd_fill_rect(uint32_t rgb888, uint32_t x_start, uint32_t x_width, uint32_t y_start, uint32_t y_height)
 {
+    uint32_t max_pixels = DB_SIZE / 2U;
+    uint32_t max_rows;
+    uint32_t rows;
+    uint32_t y;
+    uint32_t bytes_written;
 
-    uint32_t total_bytes_to_write = 0;
-    uint32_t bytes_sent_so_far = 0;
-    uint32_t remaining_bytes = 0;
-
-    uint32_t npix;
-    uint32_t pixels_sent = 0;
-    uint32_t x1, y1;
-    uint32_t pixel_per_line = x_width;
-
-    if ((x_start + x_width) > LCD_ACTIVE_WIDTH)
-        return;
-    if ((y_start + y_height) > LCD_ACTIVE_HEIGHT)
-        return;
-
-    // 1. calculate total number of bytes written in to DB
-    total_bytes_to_write = get_total_bytes(hlcd, x_width, y_height);
-    remaining_bytes = total_bytes_to_write;
-    while (remaining_bytes)
+    if ((x_width == 0U) || (y_height == 0U) ||
+        (x_start >= LCD_ACTIVE_WIDTH) || (y_start >= LCD_ACTIVE_HEIGHT) ||
+        (x_width > (LCD_ACTIVE_WIDTH - x_start)) ||
+        (y_height > (LCD_ACTIVE_HEIGHT - y_start)))
     {
-        x1 = x_start + (pixels_sent % pixel_per_line);
-        y1 = y_start + (pixels_sent / pixel_per_line);
+        return;
+    }
 
-        make_area(&hlcd->area, x1, x_width, y1, y_height);
-
-        if (x1 != x_start)
+    max_rows = max_pixels / x_width;
+    for (y = 0U; y < y_height; y += rows)
+    {
+        rows = (y_height - y > max_rows) ? max_rows : (y_height - y);
+        make_area(&hlcd->area, x_start, x_width, y_start + y, rows);
+        bytes_written = copy_to_draw_buffer(
+            hlcd, pixels_to_bytes(x_width * rows, hlcd->pixel_format), rgb888);
+        if (bytes_written == 0U)
         {
-            npix = x_start + x_width - x1;
+            ERROR("LCD draw buffer unavailable.\n");
+            return;
         }
-        else
-        {
-            npix = bytes_to_pixels(remaining_bytes, hlcd->pixel_format);
-        }
-
-        bytes_sent_so_far += copy_to_draw_buffer(hlcd, pixels_to_bytes(npix, hlcd->pixel_format), rgb888);
-        pixels_sent = bytes_to_pixels(bytes_sent_so_far, hlcd->pixel_format);
-        remaining_bytes = total_bytes_to_write - bytes_sent_so_far;
     }
 }
 
@@ -743,6 +748,26 @@ void lcd_set_background_color(uint32_t rgb888)
 	while(REG_READ_BIT(pSPI->SR,SPI_SR_BSY_Pos));
 	LCD_CSX_HIGH();
 #else
+    if ((buffer == NULL) && (len > 0U))
+    {
+        ERROR("Invalid LCD data buffer.\n");
+        return;
+    }
+
+    lcd_cs_low();
+    lcd_dcx_high();
+    while (len > 0U)
+    {
+        uint16_t chunk_size = (len > UINT16_MAX) ? UINT16_MAX : (uint16_t)len;
+        if (HAL_SPI_Transmit(&m_spi, buffer, chunk_size, Spi2Timeout) != HAL_OK)
+        {
+            ERROR("SPI data transfer failed.\n");
+            break;
+        }
+        buffer += chunk_size;
+        len -= chunk_size;
+    }
+    lcd_cs_high();
 #endif 
 }
 
